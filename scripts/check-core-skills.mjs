@@ -31,6 +31,9 @@ export const CORE_SKILLS = {
   "remotion-to-hyperframes": 5536,
   "reverse-any-video": 5536,
   "style-sampling": 5536,
+  // No budget or name check: the entry names files in the project it builds (`compositions/…`),
+  // not in its own folder. The description cap, beacon and launcher line still apply.
+  "agent-wrapped": null,
 };
 
 /** @param {string} skill */
