@@ -347,6 +347,7 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
     const onAway = () => {
       latestRead.current += 1;
       setView(EMPTY);
+      setHeldElsewhere(true);
       void refresh();
     };
     addEventListener("history-away", onAway);

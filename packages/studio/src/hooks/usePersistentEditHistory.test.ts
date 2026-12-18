@@ -627,6 +627,37 @@ it("does not let a read begun before the history went away turn undo back on", a
   expect(hook().canUndo).toBe(false);
 });
 
+it("keeps checking after the first read following a hand-over fails, and gets undo back without a reload", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.push(() => vi.useRealTimers());
+  let held = false;
+  const { hook, save } = await studio({ isHeldElsewhere: () => held });
+  save("B");
+  await act(() =>
+    hook().recordEdit({ label: "Edit", files: { "index.html": { before: "A", after: "B" } } }),
+  );
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+
+  const real = globalThis.fetch;
+  let failNext = true;
+  let reads = 0;
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+    if (!url.endsWith("/history/state")) return real(url, init);
+    reads += 1;
+    if (!failNext) return real(url, init);
+    failNext = false;
+    return Promise.reject(new Error("network"));
+  });
+  held = true;
+  act(() => void dispatchEvent(new Event("history-away")));
+  await vi.waitFor(() => expect(reads).toBe(1));
+  expect(hook().canUndo).toBe(false);
+
+  held = false;
+  await act(() => vi.advanceTimersByTimeAsync(3_300));
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+});
+
 it("counts a step refused because another app holds the history, and no other refusal", async () => {
   const { hook, readFile } = await studio({ isHeldElsewhere: () => true });
   await act(() => hook().undo({ readFile }));
