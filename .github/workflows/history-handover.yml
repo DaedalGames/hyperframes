@@ -12,6 +12,7 @@ on:
       - packages/core/src/previewProof.ts
       - packages/studio-server/src/createStudioApi.ts
       - packages/studio-server/src/history/historyId.ts
+      - packages/studio-server/src/history/heldHistory.ts
       - packages/studio-server/src/history/historyCache.ts
       - packages/studio-server/src/history/ownerLock.ts
       - packages/studio-server/src/history/projectHistory.ts

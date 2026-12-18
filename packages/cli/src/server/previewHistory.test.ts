@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  symlinkSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -265,15 +274,77 @@ it("keeps the history and retries the close while the lock cannot be removed, un
   await otherApp();
 });
 
+it("does not take the history for a save or an outside edit while it is reserved for another app", async () => {
+  const { projectId } = await ours();
+  await release(projectId);
+  const lock = join(historyRoot, projectId, "owner.pid");
+  writeFileSync(file(), "B");
+  preview.noteChange("index.html");
+  await new Promise((settle) => setTimeout(settle, 200));
+  expect(existsSync(lock)).toBe(false);
+  expect(await preview.get()).toBe(HISTORY_HELD_ELSEWHERE);
+  await otherApp();
+});
+
+it("takes the history for an outside edit once the other app is done, and keeps undo on", async () => {
+  const { projectId } = await ours();
+  await release(projectId);
+  const other = await otherApp();
+  pass(20_000);
+  await other.close();
+  writeFileSync(file(), "B");
+  preview.noteChange("index.html");
+  await vi.waitFor(() => expect(existsSync(join(historyRoot, projectId, "owner.pid"))).toBe(true));
+  const back = await ours();
+  expect(back.projectId).toBe(projectId);
+  expect(await preview.state()).toMatchObject({ state: "open" });
+});
+
+it.skipIf(process.platform === "win32")(
+  "does not answer released while the lock cannot be read",
+  async () => {
+    const history = await ours();
+    const { projectId } = history;
+    const close = history.close.bind(history);
+    let reallyClose = false;
+    vi.spyOn(history, "close").mockImplementation(async () => {
+      if (reallyClose) await close();
+    });
+    const lock = join(historyRoot, projectId, "owner.pid");
+    chmodSync(lock, 0);
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const answer = release(projectId);
+    await untilAsked();
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(await answer).toEqual({ outcome: "releasing" });
+    expect(await preview.get()).toBe(HISTORY_HELD_ELSEWHERE);
+
+    chmodSync(lock, 0o644);
+    reallyClose = true;
+    for (let tries = 0; tries < 200 && existsSync(lock); tries += 1) {
+      await vi.advanceTimersByTimeAsync(250);
+      for (let turns = 0; turns < 5; turns += 1) await untilAsked();
+    }
+    expect(existsSync(lock)).toBe(false);
+    vi.useFakeTimers({ toFake: ["performance"] });
+    await otherApp();
+  },
+);
+
 it("moves the waiting file with the history and clears those of dead processes", async () => {
   const other = await otherApp();
   const dead = join(historyRoot, other.projectId, "waiting", "999999999.json");
   mkdirSync(join(historyRoot, other.projectId, "waiting"), { recursive: true });
   writeFileSync(dead, "{}");
+  const outside = join(historyRoot, "outside.txt");
+  writeFileSync(outside, "keep");
+  if (process.platform !== "win32")
+    symlinkSync(outside, join(historyRoot, other.projectId, "waiting", "999999998.json"));
   preview.tabOpened(() => {});
   expect(await preview.get()).toBe(HISTORY_HELD_ELSEWHERE);
   await vi.waitFor(() => expect(existsSync(waitingFile(other.projectId))).toBe(true));
   expect(existsSync(dead)).toBe(false);
+  expect(readFileSync(outside, "utf-8")).toBe("keep");
 });
 
 it("leaves the freed history alone for 15 s, then takes it back if nobody did", async () => {

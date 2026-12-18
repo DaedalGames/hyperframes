@@ -18,7 +18,13 @@ export {
 export { HistoryRefusedError, REFUSAL_REASONS, type RefusalReason } from "./historyRefused.js";
 export { reclaimUncopiedBlobs, type ReclaimedHistory } from "./reclaimUncopied.js";
 export { isUncopiedMedia } from "./uncopied.js";
-export { HistoryBusyError, liveHolder, lockBusyOnWindows, namesLiveOwner } from "./ownerLock.js";
+export {
+  HistoryBusyError,
+  liveHolder,
+  lockBusyOnWindows,
+  mayStillHold,
+  namesLiveOwner,
+} from "./ownerLock.js";
 export {
   createHeldHistory,
   type HeldHistory,

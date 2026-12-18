@@ -1,4 +1,4 @@
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { lstat, mkdir, readdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 
@@ -16,12 +16,22 @@ function alive(pid: number): boolean {
   }
 }
 
+const plainDirectory = (dir: string) =>
+  lstat(dir).then(
+    (found) => found.isDirectory(),
+    () => false,
+  );
+
 async function clearDead(dir: string): Promise<void> {
   for (const name of await readdir(dir).catch(() => [])) {
     const pid = /^(\d+)\.json$/.exec(name)?.[1];
-    if (pid && Number(pid) !== process.pid && !alive(Number(pid))) {
-      await rm(join(dir, name), { force: true });
-    }
+    if (!pid || Number(pid) === process.pid || alive(Number(pid))) continue;
+    const entry = join(dir, name);
+    const plain = await lstat(entry).then(
+      (found) => found.isFile(),
+      () => false,
+    );
+    if (plain) await rm(entry, { force: true }).catch(() => undefined);
   }
 }
 
@@ -41,6 +51,7 @@ export function createWaitingFile(waiting: () => Promise<Waiting | null>) {
     if (written && written !== next) await rm(written, { force: true });
     written = next;
     await mkdir(dirname(written), { recursive: true });
+    if (!(await plainDirectory(dirname(written)))) return;
     await clearDead(dirname(written));
     const content = JSON.stringify({ protocol: 1, pid: process.pid, url: now.url });
     await replaceFileAtomicallyAsync(written, content, undefined, undefined, { durable: false });

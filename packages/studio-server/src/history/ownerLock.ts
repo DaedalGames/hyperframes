@@ -183,6 +183,16 @@ export async function liveHolder(home: string): Promise<number | null> {
   return (await holdsLock(file, pid)) ? pid : null;
 }
 
+/** True unless the lock is confirmed gone or names another pid; a lock that cannot be read counts as still there. */
+export async function mayStillHold(home: string, pid: number): Promise<boolean> {
+  try {
+    const owner = await ownerOf(join(home, "owner.pid"));
+    return owner === pid;
+  } catch {
+    return true;
+  }
+}
+
 async function deadHolder(file: string, pid: number): Promise<boolean> {
   return !(await holdsLock(file, pid)) && !(await beingTaken(file));
 }

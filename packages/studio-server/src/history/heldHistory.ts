@@ -27,6 +27,7 @@ export interface HeldHistoryOptions {
   historyRoot: string;
   ownerUrl?: () => string | undefined;
   openHistory?: typeof openProjectHistory;
+  onOpened?: () => void;
 }
 
 export interface HeldHistory {
@@ -34,6 +35,7 @@ export interface HeldHistory {
   state(): Promise<HistoryState | null>;
   peek(): Promise<ProjectHistory | null> | undefined;
   forget(): void;
+  held(pid: number): void;
   noteChange(path: string): void;
   close(): Promise<unknown>;
 }
@@ -54,7 +56,7 @@ const logStamp = async (home: string | null) => {
 
 /** A failed open stays off for this run; one another process was holding is tried again on the next request. */
 export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
-  const { projectDir, historyRoot, ownerUrl, openHistory = openProjectHistory } = options;
+  const { projectDir, historyRoot, ownerUrl, openHistory = openProjectHistory, onOpened } = options;
   let heldElsewhere = false;
   let holder: { pid: number; judgedAt: number } | null = null;
   let lastHeldAt = Number.NEGATIVE_INFINITY;
@@ -95,6 +97,7 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
       });
       heldElsewhere = false;
       holder = null;
+      onOpened?.();
       return history;
     } catch (error) {
       noteFailedOpen(error);
@@ -152,6 +155,11 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
     state: stateNow,
     peek: () => histories.peek(projectDir),
     forget: () => histories.forget(projectDir),
+    held: (pid) => {
+      holder = { pid, judgedAt: performance.now() };
+      lastHeldAt = performance.now();
+      heldElsewhere = true;
+    },
     noteChange: (path) => {
       const cached = histories.peek(projectDir);
       if (cached) void cached.then((history) => history?.noteChange(path));

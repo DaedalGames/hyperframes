@@ -1,9 +1,10 @@
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { terminalText } from "@hyperframes/core";
 import {
   HISTORY_HELD_ELSEWHERE,
   createHeldHistory,
   liveHolder,
+  mayStillHold,
   namesLiveOwner,
   recordedHistoryDir,
   type HeldHistory,
@@ -20,6 +21,7 @@ const DRAIN_MS = 5_000;
 const ANSWER_WITHIN_MS = 7_000;
 const RESERVED_MS = 15_000;
 const CLOSE_RETRY_MS = 200;
+const JUDGE_HOLDER_EVERY_MS = 30_000;
 
 interface PreviewHistoryOptions {
   projectDir: string;
@@ -86,17 +88,34 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
     projectDir,
     historyRoot,
     ownerUrl,
+    onOpened: () => {
+      if (away) setAway(null);
+    },
     ...(openHistory && { openHistory }),
   });
 
+  let knownHolder: { pid: number; judgedAt: number } | null = null;
   const holderNow = async () => {
     const home = await historyHome();
-    return home ? await liveHolder(home).catch(() => null) : null;
+    if (!home) return null;
+    if (
+      knownHolder &&
+      performance.now() - knownHolder.judgedAt < JUDGE_HOLDER_EVERY_MS &&
+      (await namesLiveOwner(home, knownHolder.pid))
+    )
+      return knownHolder.pid;
+    const pid = await liveHolder(home).catch(() => null);
+    knownHolder = pid === null ? null : { pid, judgedAt: performance.now() };
+    return pid;
   };
   /** True while the history is not ours to open: handed over and not yet taken and given back, or still held by the app it went to. */
   const keepsOff = async () => {
     if (away?.why !== "handed_over") return false;
     if (closing) return true;
+    if (inner.peek()) {
+      setAway(null);
+      return false;
+    }
     const pid = await holderNow();
     if (performance.now() < away.until) {
       if (pid !== null) away.sawHolder = true;
@@ -110,28 +129,30 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
   };
 
   const closeForAnother = async (history: ProjectHistory) => {
+    const home = join(historyRoot, history.projectId);
     inner.forget();
+    knownHolder = null;
     setAway({ why: "handed_over", until: Number.POSITIVE_INFINITY, sawHolder: false });
     for (;;) {
       try {
         await history.close();
-        break;
       } catch (error) {
         console.warn(
           `[studio] Project history closed with an error: ${terminalText(String(error))}`,
         );
-        const home = await historyHome();
-        if (stopped || !home || !(await namesLiveOwner(home, process.pid))) break;
-        await new Promise((retry) => setTimeout(retry, CLOSE_RETRY_MS));
       }
+      if (stopped || !(await mayStillHold(home, process.pid))) break;
+      await new Promise((retry) => setTimeout(retry, CLOSE_RETRY_MS));
     }
     setAway({ why: "handed_over", until: performance.now() + RESERVED_MS, sawHolder: false });
     closing = null;
   };
 
-  const handOver = async (history: ProjectHistory): Promise<ReleaseAnswer> => {
+  const handOver = async (
+    history: ProjectHistory,
+    opened: Promise<ProjectHistory | null> | undefined,
+  ): Promise<ReleaseAnswer> => {
     const asked = performance.now();
-    const opened = inner.peek();
     const openGate = await gate.shutOnceQuiet(asked + DRAIN_MS);
     if (!openGate) return { outcome: "busy", reason: "requests" };
     try {
@@ -152,8 +173,9 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
   const notHolder = async (historyId: string, holderPid: number): Promise<ReleaseAnswer> => {
     const home = await historyHome();
     const ours = home !== null && basename(home) === historyId;
-    const taken = holderPid !== process.pid && away?.why === "handed_over" && !closing;
-    if (ours && taken) setAway({ why: "held" });
+    const other = holderPid !== process.pid && !closing;
+    if (ours && other) inner.held(holderPid);
+    if (ours && other && away?.why === "handed_over") setAway({ why: "held" });
     return { outcome: "not_holder", reclaims: ours && waits() };
   };
 
@@ -175,7 +197,11 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
       return found;
     },
     beginWrite: gate.begin,
-    noteChange: inner.noteChange,
+    noteChange: (path) => {
+      void keepsOff().then((off) => {
+        if (!off) inner.noteChange(path);
+      });
+    },
     tabOpened: (onAway) => {
       const tab = () => onAway();
       tabs.add(tab);
@@ -187,11 +213,12 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
     },
     release: async ({ historyId, holderPid }) => {
       if (holderPid !== process.pid) return notHolder(historyId, holderPid);
-      const history = await Promise.race([inner.peek() ?? null, OPENING]);
+      const opened = inner.peek();
+      const history = await Promise.race([opened ?? null, OPENING]);
       if (handover?.historyId === historyId) return handover.answer;
       if (history === "opening") return { outcome: "busy", reason: "opening" };
       if (history?.projectId !== historyId) return notHolder(historyId, holderPid);
-      const answer = handOver(history);
+      const answer = handOver(history, opened);
       handover = { historyId, answer };
       void answer.then(() => closing).finally(() => (handover = null));
       return answer;
