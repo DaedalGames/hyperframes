@@ -362,7 +362,9 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
     if (project) adapter.invalidateProjectSignature?.(project.dir);
   });
   api.use("/projects/:id/*", async function openHistorySoNoWriteBecomesItsBaseline(c, next) {
-    if (c.req.method === "GET" || c.req.method === "HEAD" || !adapter.history) return next();
+    const publishesSelection = c.req.path.endsWith("/selection");
+    if (c.req.method === "GET" || c.req.method === "HEAD" || publishesSelection || !adapter.history)
+      return next();
     const isClaim = HISTORY_CLAIM.test(c.req.path);
     const writeEnded = await adapter.beginWrite?.(isClaim ? "claim" : "write");
     try {
