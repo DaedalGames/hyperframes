@@ -92,6 +92,7 @@ import {
   type RenderJobState,
   type BackgroundRemovalRender,
   DEFAULT_HISTORY_ROOT,
+  openProjectHistory,
   carriesOAuthReturn,
   inertRefusal,
   refuseOAuthReturn,
@@ -547,6 +548,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   };
 
   const history = createPreviewHistory({
+    openHistory: openProjectHistory,
     projectDir,
     historyRoot:
       options.historyRoot ?? resolve(process.env.HYPERFRAMES_HISTORY_ROOT || DEFAULT_HISTORY_ROOT),

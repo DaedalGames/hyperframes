@@ -607,17 +607,17 @@ it("does not let a read begun before the history went away turn undo back on", a
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const reply = await real(url, init);
     if (!url.endsWith("/history/state")) return reply;
-    reads.push(String(reply.status));
+    reads.push(((await reply.clone().json()) as { state: string }).state);
     if (!delayed) return reply;
     delayed = false;
     await new Promise<void>((done) => (deliver = done));
     return reply;
   });
   act(() => hook().noteOutsideChange());
-  await vi.waitFor(() => expect(reads).toEqual(["200"]));
+  await vi.waitFor(() => expect(reads).toEqual(["open"]));
   held = true;
   act(() => void dispatchEvent(new Event("history-away")));
-  await vi.waitFor(() => expect(reads).toEqual(["200", "404"]));
+  await vi.waitFor(() => expect(reads).toEqual(["open", "held"]));
   await vi.waitFor(() => expect(hook().canUndo).toBe(false));
 
   await act(async () => deliver());

@@ -129,6 +129,7 @@ it("holds a save that comes while the history is closing, and writes it after", 
 
 it("answers busy at 5 s while saves keep coming", async () => {
   const history = await ours();
+  (await preview.beginWrite("write"))();
   const answer = release(history.projectId);
   for (let at = 0; at < 5_000; at += 250) {
     (await preview.beginWrite("write"))();
@@ -242,26 +243,24 @@ it("gives the history up even when closing it fails", async () => {
   await otherApp();
 });
 
-it("keeps the history and answers releasing while the lock cannot be removed, until it is", async () => {
+it("keeps the history and retries the close while the lock cannot be removed, until it is", async () => {
   const history = await ours();
   const { projectId } = history;
   const close = history.close.bind(history);
   const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
   let failures = 2;
+  let heldMeanwhile: unknown;
   vi.spyOn(history, "close").mockImplementation(async () => {
-    if (failures-- > 0) throw new Error("EPERM");
+    if (failures-- > 0) {
+      heldMeanwhile = await preview.get();
+      throw new Error("EPERM");
+    }
     await close();
   });
-  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
-  const answer = release(projectId);
-  await untilAsked();
-  await vi.advanceTimersByTimeAsync(7_000);
-  expect(await answer).toEqual({ outcome: "releasing" });
-  expect(history.close).toHaveBeenCalledTimes(2);
-  await vi.advanceTimersByTimeAsync(400);
+  expect(await release(projectId)).toMatchObject({ outcome: "released" });
   expect(history.close).toHaveBeenCalledTimes(3);
+  expect(heldMeanwhile).toBe(HISTORY_HELD_ELSEWHERE);
   expect(warned).toHaveBeenCalledWith(expect.stringContaining("EPERM"));
-  vi.useFakeTimers({ toFake: ["performance"] });
   expect(await release(projectId)).toEqual({ outcome: "not_holder", reclaims: false });
   await otherApp();
 });

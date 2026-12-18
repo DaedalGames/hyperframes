@@ -7,6 +7,7 @@ import {
   namesLiveOwner,
   recordedHistoryDir,
   type HeldHistory,
+  type HeldHistoryOptions,
   type HistoryHeldElsewhere,
   type HistoryState,
   type ProjectHistory,
@@ -24,6 +25,7 @@ interface PreviewHistoryOptions {
   projectDir: string;
   historyRoot: string;
   ownerUrl: () => string | undefined;
+  openHistory?: HeldHistoryOptions["openHistory"];
 }
 
 type Away = { why: "held" } | { why: "handed_over"; until: number; sawHolder: boolean };
@@ -58,7 +60,7 @@ function settledBy(deadline: number, done: Promise<boolean>): Promise<boolean> {
 
 /** A failed open stays off for this run; one another process was holding is tried again on the next request. */
 export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHistory {
-  const { projectDir, historyRoot, ownerUrl } = options;
+  const { projectDir, historyRoot, ownerUrl, openHistory } = options;
   const gate = createWriteGate();
   const tabs = new Set<() => void>();
   let away: Away | null = null;
@@ -80,18 +82,23 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
     void waitingFile.update();
   };
 
-  const inner: HeldHistory = createHeldHistory({ projectDir, historyRoot, ownerUrl });
+  const inner: HeldHistory = createHeldHistory({
+    projectDir,
+    historyRoot,
+    ownerUrl,
+    ...(openHistory && { openHistory }),
+  });
 
   const holderNow = async () => {
     const home = await historyHome();
-    const pid = home ? await liveHolder(home).catch(() => null) : null;
-    return pid === process.pid ? null : pid;
+    return home ? await liveHolder(home).catch(() => null) : null;
   };
-  /** True while the history is not ours to open: handed over and not yet taken and given back, or held by a live process. */
+  /** True while the history is not ours to open: handed over and not yet taken and given back, or still held by the app it went to. */
   const keepsOff = async () => {
-    if (!away) return false;
+    if (away?.why !== "handed_over") return false;
+    if (closing) return true;
     const pid = await holderNow();
-    if (away.why === "handed_over" && performance.now() < away.until) {
+    if (performance.now() < away.until) {
       if (pid !== null) away.sawHolder = true;
       else if (away.sawHolder) {
         setAway({ why: "held" });
