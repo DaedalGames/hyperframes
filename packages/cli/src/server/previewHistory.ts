@@ -21,6 +21,7 @@ const JUDGE_HOLDER_EVERY_MS = 30_000;
 const DRAIN_MS = 5_000;
 const ANSWER_WITHIN_MS = 7_000;
 const RESERVED_MS = 15_000;
+const CLOSE_RETRY_MS = 200;
 
 interface PreviewHistoryOptions {
   projectDir: string;
@@ -117,24 +118,39 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
     return home !== null && namesLiveOwner(home, pid);
   };
 
-  const flushedBy = async (history: ProjectHistory, deadline: number) => {
-    do {
-      if (!(await gate.quietBy(deadline))) return false;
+  const settledOrBlocked = async (
+    history: ProjectHistory,
+    deadline: number,
+  ): Promise<ReleaseBlocker | "requests" | null> => {
+    for (;;) {
+      const blocker = history.releaseBlocker();
+      if (blocker) return blocker;
       const flushed = history.flush().then(
         () => true,
         () => false,
       );
-      if (!(await settledBy(deadline, flushed))) return false;
-    } while (!gate.quiet());
-    return true;
+      if (!(await settledBy(deadline, flushed))) return "requests";
+      if (gate.quiet()) return null;
+      if (!(await gate.quietBy(deadline))) return "requests";
+    }
   };
 
   const closeForAnother = async (history: ProjectHistory) => {
     histories.forget(projectDir);
     setAway({ why: "handed_over", until: Number.POSITIVE_INFINITY });
-    await history.close().catch((error: unknown) => {
-      console.warn(`[studio] Project history closed with an error: ${terminalText(String(error))}`);
-    });
+    for (;;) {
+      try {
+        await history.close();
+        break;
+      } catch (error) {
+        console.warn(
+          `[studio] Project history closed with an error: ${terminalText(String(error))}`,
+        );
+        const home = await historyHome();
+        if (stopped || !home || !(await namesLiveOwner(home, process.pid))) break;
+        await new Promise((retry) => setTimeout(retry, CLOSE_RETRY_MS));
+      }
+    }
     setAway({ why: "handed_over", until: performance.now() + RESERVED_MS });
     closing = null;
   };
@@ -142,13 +158,12 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
   const handOver = async (history: ProjectHistory): Promise<ReleaseAnswer> => {
     const asked = performance.now();
     const opened = histories.peek(projectDir);
-    const blocker = history.releaseBlocker();
-    if (blocker) return { outcome: "busy", reason: blocker };
-    const openGate = gate.shut();
+    const openGate = await gate.shutOnceQuiet(asked + DRAIN_MS);
+    if (!openGate) return { outcome: "busy", reason: "requests" };
     try {
-      const flushed = await flushedBy(history, asked + DRAIN_MS);
+      const unsettled = await settledOrBlocked(history, asked + DRAIN_MS);
       if (histories.peek(projectDir) !== opened) return { outcome: "busy", reason: "opening" };
-      if (!flushed) return { outcome: "busy", reason: "requests" };
+      if (unsettled) return { outcome: "busy", reason: unsettled };
       const late = history.releaseBlocker();
       if (late) return { outcome: "busy", reason: late };
       closing = closeForAnother(history);

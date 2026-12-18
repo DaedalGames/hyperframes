@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -82,27 +82,57 @@ it("gives the history up and takes it back any number of times, and undo works a
   }
 });
 
-it("waits for a save and the claim that names it, and holds a write that comes later until after", async () => {
+it("waits for a save and the claim that names it, and lets an edit of two saves and a claim through whole", async () => {
   const history = await ours();
   const saved = await preview.beginWrite("write");
   const answer = release(history.projectId);
   await untilAsked();
+  writeFileSync(file(), "B");
+  saved();
+  const second = await preview.beginWrite("write");
+  writeFileSync(file(), "C");
+  second();
+  const claimed = await preview.beginWrite("claim");
+  await history.claim(you, "Moved Title", ["index.html"]);
+  claimed();
+
+  pass(500);
+  expect(await answer).toMatchObject({ outcome: "released" });
+  const other = await otherApp();
+  expect(other.list().map((entry) => entry.label)).toEqual(["Moved Title"]);
+  expect(await other.step("back", you)).toMatchObject({ ok: true });
+  expect(read()).toBe("A");
+});
+
+it("holds a save that comes while the history is being saved, and writes it after", async () => {
+  const history = await ours();
+  let finish = () => {};
+  vi.spyOn(history, "flush").mockImplementation(() => new Promise<void>((done) => (finish = done)));
+  const answer = release(history.projectId);
+  await vi.waitFor(() => expect(history.flush).toHaveBeenCalled());
   let wrote = false;
   const later = preview.beginWrite("write").then((ended) => {
     wrote = true;
     ended();
   });
-  writeFileSync(file(), "B");
-  saved();
-  const claimed = await preview.beginWrite("claim");
-  await history.claim(you, "Moved Title", ["index.html"]);
-  claimed();
+  await untilAsked();
   expect(wrote).toBe(false);
-
-  pass(500);
+  finish();
   expect(await answer).toMatchObject({ outcome: "released" });
   await later;
-  expect((await otherApp()).list().map((entry) => entry.label)).toEqual(["Moved Title"]);
+  expect(wrote).toBe(true);
+});
+
+it("answers busy at 5 s while saves keep coming", async () => {
+  const history = await ours();
+  const answer = release(history.projectId);
+  for (let at = 0; at < 5_000; at += 250) {
+    (await preview.beginWrite("write"))();
+    pass(250);
+    await untilAsked();
+  }
+  expect(await answer).toEqual({ outcome: "busy", reason: "requests" });
+  expect(await preview.get()).toBe(history);
 });
 
 it("keeps the history when the writes in progress do not end in time", async () => {
@@ -136,11 +166,19 @@ it("does not cut another writer's turn short, and gives up with the person's hel
   expect((await otherApp()).list().map((entry) => entry.label)).toEqual(["Dragged"]);
 });
 
-it("notices a turn that opened while it waited", async () => {
+it("answers busy when an edit turn opens while it waits for the saves in progress", async () => {
   const history = await ours();
-  vi.spyOn(history, "releaseBlocker").mockReturnValueOnce(null).mockReturnValueOnce("turn_open");
-  expect(await release(history.projectId)).toEqual({ outcome: "busy", reason: "turn_open" });
+  const saved = await preview.beginWrite("write");
+  const answer = release(history.projectId);
+  await untilAsked();
+  const turn = await history.beginWindow({ kind: "agent", name: "Agent" }, "Turn");
+  writeFileSync(file(), "B");
+  saved();
+  pass(500);
+  expect(await answer).toEqual({ outcome: "busy", reason: "turn_open" });
   expect(await preview.get()).toBe(history);
+  await turn.close();
+  expect((await history.list()).map((entry) => entry.label)).toEqual(["Turn"]);
 });
 
 it("keeps the history it opened meanwhile for a project that replaced the first", async () => {
@@ -197,6 +235,41 @@ it("gives the history up even when closing it fails", async () => {
   expect(await release(history.projectId)).toMatchObject({ outcome: "released" });
   expect(warned).toHaveBeenCalledWith(expect.stringContaining("disk full"));
   await otherApp();
+});
+
+it("keeps the history and answers releasing while the lock cannot be removed, until it is", async () => {
+  const history = await ours();
+  const { projectId } = history;
+  const close = history.close.bind(history);
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let failures = 2;
+  vi.spyOn(history, "close").mockImplementation(async () => {
+    if (failures-- > 0) throw new Error("EPERM");
+    await close();
+  });
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const answer = release(projectId);
+  await untilAsked();
+  await vi.advanceTimersByTimeAsync(7_000);
+  expect(await answer).toEqual({ outcome: "releasing" });
+  expect(history.close).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(history.close).toHaveBeenCalledTimes(3);
+  expect(warned).toHaveBeenCalledWith(expect.stringContaining("EPERM"));
+  vi.useFakeTimers({ toFake: ["performance"] });
+  expect(await release(projectId)).toEqual({ outcome: "not_holder", reclaims: false });
+  await otherApp();
+});
+
+it("moves the waiting file with the history and clears those of dead processes", async () => {
+  const other = await otherApp();
+  const dead = join(historyRoot, other.projectId, "waiting", "999999999.json");
+  mkdirSync(join(historyRoot, other.projectId, "waiting"), { recursive: true });
+  writeFileSync(dead, "{}");
+  preview.tabOpened(() => {});
+  expect(await preview.get()).toBe(HISTORY_HELD_ELSEWHERE);
+  await vi.waitFor(() => expect(existsSync(waitingFile(other.projectId))).toBe(true));
+  expect(existsSync(dead)).toBe(false);
 });
 
 it("leaves the freed history alone for 15 s, then takes it back if nobody did", async () => {

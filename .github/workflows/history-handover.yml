@@ -7,8 +7,11 @@ on:
     paths:
       - packages/cli/src/server/previewHistory.ts
       - packages/cli/src/server/writeGate.ts
+      - packages/cli/src/server/studioServer.ts
       - packages/cli/src/server/history*.ts
       - packages/core/src/previewProof.ts
+      - packages/studio-server/src/createStudioApi.ts
+      - packages/studio-server/src/history/historyId.ts
       - packages/studio-server/src/history/historyCache.ts
       - packages/studio-server/src/history/ownerLock.ts
       - packages/studio-server/src/history/projectHistory.ts

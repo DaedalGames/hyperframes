@@ -4,11 +4,14 @@ const POLL_MS = 25;
 
 export interface WriteGate {
   begin(kind: "write" | "claim"): Promise<() => void>;
-  /** Holds new writes, not claims, until the returned call. */
-  shut(): () => void;
+  /** Lets writes through until none is running and no claim can follow; then, in the same step, holds new writes (not claims) until the returned call. Null at `deadline`. */
+  shutOnceQuiet(deadline: number): Promise<(() => void) | null>;
   quiet(): boolean;
+  /** Waits for quiet while the gate stays shut. */
   quietBy(deadline: number): Promise<boolean>;
 }
+
+const pause = () => new Promise((settle) => setTimeout(settle, POLL_MS));
 
 export function createWriteGate(): WriteGate {
   let inFlight = 0;
@@ -27,7 +30,11 @@ export function createWriteGate(): WriteGate {
         if (kind === "write") lastWriteEndedAt = performance.now();
       };
     },
-    shut: () => {
+    shutOnceQuiet: async (deadline) => {
+      while (!quiet()) {
+        if (performance.now() >= deadline) return null;
+        await pause();
+      }
       let open = () => {};
       reopened = new Promise<void>((resolve) => (open = resolve));
       return () => {
@@ -38,7 +45,7 @@ export function createWriteGate(): WriteGate {
     quietBy: async (deadline) => {
       while (!quiet()) {
         if (performance.now() >= deadline) return false;
-        await new Promise((settle) => setTimeout(settle, POLL_MS));
+        await pause();
       }
       return true;
     },
