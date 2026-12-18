@@ -30,9 +30,7 @@ export interface HeldHistoryOptions {
 export interface HeldHistory {
   get(): Promise<ProjectHistory | HistoryHeldElsewhere | null>;
   state(): Promise<HistoryState | null>;
-  /** The history this process has opened or is opening, without opening one. */
   peek(): Promise<ProjectHistory | null> | undefined;
-  /** Drops the opened history, which the caller has closed, so the next `get` opens it again. */
   forget(): void;
   noteChange(path: string): void;
   close(): Promise<unknown>;
