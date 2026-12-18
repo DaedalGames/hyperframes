@@ -262,13 +262,16 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
   const [pageKeyScope] = useState(generateId);
   const claimKey = useCallback((key: string) => `${pageKeyScope}:${key}`, [pageKeyScope]);
 
+  const latestRead = useRef(0);
+
   const refresh = useCallback(async () => {
     if (!projectId) return;
+    const read = ++latestRead.current;
     const seen = own.changes();
     const response = await studioApiFetch(historyUrl(projectId)).catch(() => null);
     const reply: unknown = await response?.json().catch(() => null);
     const next = response?.ok ? (reply as HistoryView | null) : EMPTY;
-    if (projectIdRef.current !== projectId) return;
+    if (projectIdRef.current !== projectId || latestRead.current !== read) return;
     if (response) setHeldElsewhere(!response.ok && saysHeldElsewhere(reply));
     if (!next) return console.error("The history's reply was unreadable.");
     setView(next);
@@ -284,7 +287,11 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
   }, [refresh, own]);
 
   useEffect(() => {
-    const onAway = () => void refresh();
+    const onAway = () => {
+      latestRead.current += 1;
+      setView(EMPTY);
+      void refresh();
+    };
     addEventListener("history-away", onAway);
     return () => removeEventListener("history-away", onAway);
   }, [refresh]);

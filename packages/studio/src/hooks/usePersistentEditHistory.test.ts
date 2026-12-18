@@ -559,6 +559,44 @@ it("turns undo off as soon as the server says another app took the history over"
   await vi.waitFor(() => expect(hook().canUndo).toBe(false));
 });
 
+it("does not let a read begun before the history went away turn undo back on", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.push(() => vi.useRealTimers());
+  let held = false;
+  const { hook, save } = await studio({ isHeldElsewhere: () => held });
+  save("B");
+  await act(() =>
+    hook().recordEdit({ label: "Edit", files: { "index.html": { before: "A", after: "B" } } }),
+  );
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+
+  const real = globalThis.fetch;
+  let deliver = () => {};
+  let delayed = true;
+  const reads: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const reply = await real(url, init);
+    if (!url.endsWith("/history")) return reply;
+    reads.push(String(reply.status));
+    if (!delayed) return reply;
+    delayed = false;
+    await new Promise<void>((done) => (deliver = done));
+    return reply;
+  });
+  act(() => hook().noteOutsideChange());
+  await vi.waitFor(() => expect(reads).toEqual(["200"]));
+  held = true;
+  act(() => void dispatchEvent(new Event("history-away")));
+  await vi.waitFor(() => expect(reads).toEqual(["200", "404"]));
+  await vi.waitFor(() => expect(hook().canUndo).toBe(false));
+
+  await act(async () => deliver());
+  expect(hook().canUndo).toBe(false);
+  await act(() => vi.advanceTimersByTimeAsync(3_300));
+  expect(reads.length).toBeGreaterThan(2);
+  expect(hook().canUndo).toBe(false);
+});
+
 it("counts a step refused because another app holds the history, and no other refusal", async () => {
   const { hook, readFile } = await studio({ isHeldElsewhere: () => true });
   await act(() => hook().undo({ readFile }));
