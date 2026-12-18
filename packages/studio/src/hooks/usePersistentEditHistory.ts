@@ -13,6 +13,7 @@ import {
 } from "../utils/studioPendingEdits";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import { generateId } from "../utils/generateId";
+import { trackStudioEvent } from "../utils/studioTelemetry";
 
 interface ApplyCallbacks {
   readFile: (path: string) => Promise<string>;
@@ -147,11 +148,18 @@ function unionPaths(...lists: Array<readonly string[] | undefined>): string[] {
   return [...new Set(lists.flatMap((list) => list ?? []))];
 }
 
+interface Refused {
+  ok: false;
+  status: number;
+  error: string;
+  heldElsewhere?: boolean;
+}
+
 async function post(
   url: string,
   body: object,
   headers: Record<string, string> = {},
-): Promise<{ ok: true; body: unknown } | { ok: false; status: number; error: string }> {
+): Promise<{ ok: true; body: unknown } | Refused> {
   const response = await studioApiFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...headers },
@@ -162,7 +170,8 @@ async function post(
   if (response.ok && reply) return { ok: true, body: reply };
   if (response.ok)
     return { ok: false, status: response.status, error: "The history's reply was unreadable." };
-  return { ok: false, status: response.status, error: reply?.error ?? `HTTP ${response.status}` };
+  const error = reply?.error ?? `HTTP ${response.status}`;
+  return { ok: false, status: response.status, error, heldElsewhere: saysHeldElsewhere(reply) };
 }
 
 /** The entry id a claim took, or null; a failed one is logged (its write lands as an outside change; 404: none). */
@@ -268,6 +277,12 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
   }, [refresh, own]);
 
   useEffect(() => {
+    const onAway = () => void refresh();
+    addEventListener("history-away", onAway);
+    return () => removeEventListener("history-away", onAway);
+  }, [refresh]);
+
+  useEffect(() => {
     if (!heldElsewhere) return;
     const recheck = () => {
       if (!document.hidden) void refresh();
@@ -345,6 +360,8 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
         void refresh();
         if (!posted.ok && posted.status === APP_KEEPS_NO_HISTORY)
           return { ok: false, reason: "empty" };
+        if (!posted.ok && posted.heldElsewhere)
+          trackStudioEvent("undo_refused", { reason: "held_elsewhere", direction });
         if (!posted.ok) return { ok: false, reason: "failed", message: posted.error };
         const reply = posted.body as HistoryResult;
         if (!reply.ok) {

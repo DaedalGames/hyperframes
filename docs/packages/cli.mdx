@@ -1273,6 +1273,10 @@ One app at a time keeps a project's edit history. While another one keeps it,
 Studio still saves your edits, but its Undo and Redo are off and say why. They
 work again by themselves once that app finishes or closes.
 
+An app running as the same user can ask the preview for the history. The preview
+first finishes the saves in progress, then gives it up, and takes it back once
+that app is done.
+
 The preview server answers only the host names it serves. To open it through
 a tunnel, Codespaces or a reverse proxy, name that host in
 `HYPERFRAMES_PREVIEW_ALLOWED_HOSTS` (comma separated). A refused request

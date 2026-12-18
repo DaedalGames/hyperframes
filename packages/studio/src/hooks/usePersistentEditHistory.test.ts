@@ -19,13 +19,17 @@ import {
   beginStudioPendingEdit,
   paintBackNewestStudioPendingEdit,
 } from "../utils/studioPendingEdits";
+import { trackStudioEvent } from "../utils/studioTelemetry";
 import { usePersistentEditHistory } from "./usePersistentEditHistory";
+
+vi.mock("../utils/studioTelemetry", () => ({ trackStudioEvent: vi.fn() }));
 
 const cleanup: Array<() => unknown> = [];
 
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
   vi.unstubAllGlobals();
+  vi.mocked(trackStudioEvent).mockClear();
 });
 
 function tempDir(prefix: string): string {
@@ -540,6 +544,30 @@ it("undo says why while another app holds the history, and comes back by itself 
     expect(await act(() => hook().undo({ readFile }))).toMatchObject({ ok: true });
     expect(file()).toBe("A");
   }
+});
+
+it("turns undo off as soon as the server says another app took the history over", async () => {
+  let held = false;
+  const { hook, save } = await studio({ isHeldElsewhere: () => held });
+  save("B");
+  await act(() =>
+    hook().recordEdit({ label: "Edit", files: { "index.html": { before: "A", after: "B" } } }),
+  );
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+  held = true;
+  act(() => void dispatchEvent(new Event("history-away")));
+  await vi.waitFor(() => expect(hook().canUndo).toBe(false));
+});
+
+it("counts a step refused because another app holds the history, and no other refusal", async () => {
+  const { hook, readFile } = await studio({ isHeldElsewhere: () => true });
+  await act(() => hook().undo({ readFile }));
+  expect(vi.mocked(trackStudioEvent).mock.calls).toEqual([
+    ["undo_refused", { reason: "held_elsewhere", direction: "undo" }],
+  ]);
+  answer("/history/step", 500, { error: "disk full" });
+  await act(() => hook().undo({ readFile }));
+  expect(trackStudioEvent).toHaveBeenCalledTimes(1);
 });
 
 /** Answers requests to `route` with `reply` instead of the engine, every other request as before; returns the undo. */

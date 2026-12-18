@@ -13,6 +13,7 @@ export {
   type HistoryResult,
   type HistoryWindow,
   HistoryClosedError,
+  type ReleaseBlocker,
 } from "./projectHistory.js";
 export { HistoryRefusedError, REFUSAL_REASONS, type RefusalReason } from "./historyRefused.js";
 export { reclaimUncopiedBlobs, type ReclaimedHistory } from "./reclaimUncopied.js";

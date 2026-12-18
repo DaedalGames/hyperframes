@@ -131,6 +131,8 @@ export interface StudioApiAdapter {
    */
   history?: (project: ResolvedProject) => Promise<HostHistory> | HostHistory;
 
+  beginWrite?: (kind: "write" | "claim") => Promise<() => void>;
+
   /** Bundle a project directory into a single HTML string, forwarding `options` over the host's own. */
   bundle(
     projectDir: string,

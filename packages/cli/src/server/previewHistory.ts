@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { terminalText } from "@hyperframes/core";
 import {
   HISTORY_HELD_ELSEWHERE,
@@ -10,10 +11,16 @@ import {
   recordedHistoryDir,
   type HistoryHeldElsewhere,
   type ProjectHistory,
+  type ReleaseBlocker,
 } from "@hyperframes/studio-server";
+import { createWaitingFile } from "./historyWaitingFile.js";
+import { createWriteGate, type WriteGate } from "./writeGate.js";
 
 /** Between these, a holder is told from its pid alone: proving which process has that pid can start another one. */
 const JUDGE_HOLDER_EVERY_MS = 30_000;
+const DRAIN_MS = 5_000;
+const ANSWER_WITHIN_MS = 7_000;
+const RESERVED_MS = 15_000;
 
 interface PreviewHistoryOptions {
   projectDir: string;
@@ -21,25 +28,67 @@ interface PreviewHistoryOptions {
   ownerUrl: () => string | undefined;
 }
 
+type Away =
+  | { why: "held"; pid: number | null; judgedAt: number }
+  | { why: "handed_over"; until: number };
+
+export type ReleaseAnswer =
+  | { outcome: "released"; reservedMs: number }
+  | { outcome: "releasing" }
+  | { outcome: "busy"; reason: ReleaseBlocker | "requests" | "opening" }
+  | { outcome: "not_holder"; reclaims: boolean };
+
 export interface PreviewHistory {
   get(): Promise<ProjectHistory | HistoryHeldElsewhere | null>;
+  beginWrite: WriteGate["begin"];
   noteChange(path: string): void;
-  close(): Promise<unknown>;
+  /** `onAway` runs when this preview stops keeping the history; the returned call closes the tab. */
+  tabOpened(onAway: () => void): () => void;
+  /** For a caller already proven to be this user. */
+  release(ask: { historyId: string; holderPid: number }): Promise<ReleaseAnswer>;
+  close(): Promise<void>;
+}
+
+const OPENING = Promise.resolve("opening" as const);
+
+function settledBy(deadline: number, done: Promise<boolean>): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<boolean>((settle) => {
+    timer = setTimeout(settle, Math.max(0, deadline - performance.now()), false);
+  });
+  return Promise.race([done, late]).finally(() => clearTimeout(timer));
 }
 
 /** A failed open stays off for this run; one another process was holding is tried again on the next request. */
 export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHistory {
   const { projectDir, historyRoot, ownerUrl } = options;
-  let heldElsewhere = false;
-  let holder: { pid: number; judgedAt: number } | null = null;
+  const gate = createWriteGate();
+  const tabs = new Set<() => void>();
+  let away: Away | null = null;
+  let stopped = false;
+  let closing: Promise<void> | null = null;
+  let handover: { historyId: string; answer: Promise<ReleaseAnswer> } | null = null;
+
+  const historyHome = () => recordedHistoryDir(projectDir, historyRoot).catch(() => null);
+  const waits = () => away !== null && tabs.size > 0 && !stopped;
+  const waitingFile = createWaitingFile(async () => {
+    const home = waits() ? await historyHome() : null;
+    const url = ownerUrl();
+    return home && url ? { historyHome: home, url } : null;
+  });
+  const setAway = (next: Away | null) => {
+    const left = !away && next;
+    away = next;
+    if (left) for (const tell of tabs) tell();
+    void waitingFile.update();
+  };
 
   const noteFailedOpen = (error: unknown) => {
     const pid = error instanceof HistoryBusyError ? error.pid : null;
-    const busy = pid !== null || (heldElsewhere && lockBusyOnWindows(error));
-    if (!busy || !heldElsewhere)
+    const busy = pid !== null || (away !== null && lockBusyOnWindows(error));
+    if (!busy || !away)
       console.warn(`[studio] Project history is off: ${terminalText(String(error))}`);
-    heldElsewhere = busy;
-    holder = pid === null ? null : { pid, judgedAt: performance.now() };
+    setAway(busy ? { why: "held", pid, judgedAt: performance.now() } : null);
     if (busy || error instanceof HistoryClosedError) histories.forget(projectDir);
   };
   const open = async (): Promise<ProjectHistory | null> => {
@@ -47,11 +96,10 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
       const history = await openProjectHistory({
         projectDir,
         historyRoot,
-        ownerWaitMs: heldElsewhere ? 0 : undefined,
+        ownerWaitMs: away ? 0 : undefined,
         ownerUrl: ownerUrl(),
       });
-      heldElsewhere = false;
-      holder = null;
+      if (away) setAway(null);
       return history;
     } catch (error) {
       noteFailedOpen(error);
@@ -60,21 +108,102 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
   };
   const histories = historyCache(open);
 
+  const reserved = () => away?.why === "handed_over" && performance.now() < away.until;
   const sameHolder = async () => {
-    if (!holder || performance.now() - holder.judgedAt >= JUDGE_HOLDER_EVERY_MS) return false;
-    const { pid } = holder;
-    const home = await recordedHistoryDir(projectDir, historyRoot).catch(() => null);
+    if (away?.why !== "held" || away.pid === null) return false;
+    if (performance.now() - away.judgedAt >= JUDGE_HOLDER_EVERY_MS) return false;
+    const { pid } = away;
+    const home = await historyHome();
     return home !== null && namesLiveOwner(home, pid);
+  };
+
+  const flushedBy = async (history: ProjectHistory, deadline: number) => {
+    do {
+      if (!(await gate.quietBy(deadline))) return false;
+      const flushed = history.flush().then(
+        () => true,
+        () => false,
+      );
+      if (!(await settledBy(deadline, flushed))) return false;
+    } while (!gate.quiet());
+    return true;
+  };
+
+  const closeForAnother = async (history: ProjectHistory) => {
+    histories.forget(projectDir);
+    setAway({ why: "handed_over", until: Number.POSITIVE_INFINITY });
+    await history.close().catch((error: unknown) => {
+      console.warn(`[studio] Project history closed with an error: ${terminalText(String(error))}`);
+    });
+    setAway({ why: "handed_over", until: performance.now() + RESERVED_MS });
+    closing = null;
+  };
+
+  const handOver = async (history: ProjectHistory): Promise<ReleaseAnswer> => {
+    const asked = performance.now();
+    const opened = histories.peek(projectDir);
+    const blocker = history.releaseBlocker();
+    if (blocker) return { outcome: "busy", reason: blocker };
+    const openGate = gate.shut();
+    try {
+      if (!(await flushedBy(history, asked + DRAIN_MS)))
+        return { outcome: "busy", reason: "requests" };
+      if (histories.peek(projectDir) !== opened) return { outcome: "busy", reason: "opening" };
+      const late = history.releaseBlocker();
+      if (late) return { outcome: "busy", reason: late };
+      closing = closeForAnother(history);
+      const closed = await settledBy(
+        asked + ANSWER_WITHIN_MS,
+        closing.then(() => true),
+      );
+      return closed ? { outcome: "released", reservedMs: RESERVED_MS } : { outcome: "releasing" };
+    } finally {
+      openGate();
+    }
+  };
+
+  const notHolder = async (historyId: string, holderPid: number): Promise<ReleaseAnswer> => {
+    const home = await historyHome();
+    const ours = home !== null && basename(home) === historyId;
+    const taken = holderPid !== process.pid && away?.why === "handed_over" && !closing;
+    if (ours && taken) setAway({ why: "held", pid: null, judgedAt: performance.now() });
+    return { outcome: "not_holder", reclaims: ours && waits() };
   };
 
   return {
     get: async () => {
-      if (await sameHolder()) return HISTORY_HELD_ELSEWHERE;
-      return (await histories.get(projectDir)) ?? (heldElsewhere ? HISTORY_HELD_ELSEWHERE : null);
+      if ((await sameHolder()) || reserved()) return HISTORY_HELD_ELSEWHERE;
+      const history = await histories.get(projectDir);
+      if (reserved()) return HISTORY_HELD_ELSEWHERE;
+      return history ?? (away ? HISTORY_HELD_ELSEWHERE : null);
     },
+    beginWrite: gate.begin,
     noteChange: (path) => {
       void histories.peek(projectDir)?.then((history) => history?.noteChange(path));
     },
-    close: histories.closeAll,
+    tabOpened: (onAway) => {
+      const tab = () => onAway();
+      tabs.add(tab);
+      void waitingFile.update();
+      return () => {
+        tabs.delete(tab);
+        void waitingFile.update();
+      };
+    },
+    release: async ({ historyId, holderPid }) => {
+      if (holderPid !== process.pid) return notHolder(historyId, holderPid);
+      const history = await Promise.race([histories.peek(projectDir) ?? null, OPENING]);
+      if (handover?.historyId === historyId) return handover.answer;
+      if (history === "opening") return { outcome: "busy", reason: "opening" };
+      if (history?.projectId !== historyId) return notHolder(historyId, holderPid);
+      const answer = handOver(history);
+      handover = { historyId, answer };
+      void answer.then(() => closing).finally(() => (handover = null));
+      return answer;
+    },
+    close: async () => {
+      stopped = true;
+      await Promise.all([waitingFile.update(), closing, histories.closeAll()]);
+    },
   };
 }
