@@ -158,6 +158,7 @@ it("keeps the history it opened meanwhile for a project that replaced the first"
 
 it("says it is still opening", async () => {
   const opening = preview.get();
+  await untilAsked();
   expect(await release("any")).toEqual({ outcome: "busy", reason: "opening" });
   await opening;
 });

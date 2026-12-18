@@ -146,9 +146,9 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
     if (blocker) return { outcome: "busy", reason: blocker };
     const openGate = gate.shut();
     try {
-      if (!(await flushedBy(history, asked + DRAIN_MS)))
-        return { outcome: "busy", reason: "requests" };
+      const flushed = await flushedBy(history, asked + DRAIN_MS);
       if (histories.peek(projectDir) !== opened) return { outcome: "busy", reason: "opening" };
+      if (!flushed) return { outcome: "busy", reason: "requests" };
       const late = history.releaseBlocker();
       if (late) return { outcome: "busy", reason: late };
       closing = closeForAnother(history);

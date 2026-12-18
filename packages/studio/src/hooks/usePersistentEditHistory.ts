@@ -240,6 +240,13 @@ function closeHeldClaimWithAClaimOfNothing(
   );
 }
 
+function refusedStep(refused: Refused, direction: "undo" | "redo"): ApplyResult {
+  if (refused.status === APP_KEEPS_NO_HISTORY) return { ok: false, reason: "empty" };
+  if (refused.heldElsewhere)
+    trackStudioEvent("undo_refused", { reason: "held_elsewhere", direction });
+  return { ok: false, reason: "failed", message: refused.error };
+}
+
 /** Studio's undo over the server's project history: an edit claims what it wrote; Cmd+Z steps the person's. */
 // fallow-ignore-next-line complexity
 export function usePersistentEditHistory({ projectId }: UsePersistentEditHistoryOptions) {
@@ -358,11 +365,7 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
         const posted = await pending;
         heldClaimRef.current = null;
         void refresh();
-        if (!posted.ok && posted.status === APP_KEEPS_NO_HISTORY)
-          return { ok: false, reason: "empty" };
-        if (!posted.ok && posted.heldElsewhere)
-          trackStudioEvent("undo_refused", { reason: "held_elsewhere", direction });
-        if (!posted.ok) return { ok: false, reason: "failed", message: posted.error };
+        if (!posted.ok) return refusedStep(posted, direction);
         const reply = posted.body as HistoryResult;
         if (!reply.ok) {
           const { files } = reply.conflict;
