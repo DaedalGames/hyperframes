@@ -149,12 +149,14 @@ function historyUrl(projectId: string, path = ""): string {
   return `/api/projects/${encodeURIComponent(projectId)}/history${path}`;
 }
 
-function refusedStep(posted: {
-  status: number;
-  error: string;
-  heldElsewhere: boolean;
-}): ApplyResult {
-  if (posted.heldElsewhere) return { ok: false, reason: "held-elsewhere", message: posted.error };
+function refusedStep(
+  posted: { status: number; error: string; heldElsewhere: boolean },
+  direction: "undo" | "redo",
+): ApplyResult {
+  if (posted.heldElsewhere) {
+    trackStudioEvent("undo_refused", { reason: "held_elsewhere", direction });
+    return { ok: false, reason: "held-elsewhere", message: posted.error };
+  }
   if (posted.status === APP_KEEPS_NO_HISTORY) return { ok: false, reason: "empty" };
   return { ok: false, reason: "failed", message: posted.error };
 }
@@ -165,13 +167,6 @@ async function cantUndo(paths: string[] | undefined): Promise<ApplyResult> {
 
 function unionPaths(...lists: Array<readonly string[] | undefined>): string[] {
   return [...new Set(lists.flatMap((list) => list ?? []))];
-}
-
-interface Refused {
-  ok: false;
-  status: number;
-  error: string;
-  heldElsewhere?: boolean;
 }
 
 async function post(
@@ -274,13 +269,6 @@ function closeHeldClaimWithAClaimOfNothing(
       if (reply.ok) void refresh();
     },
   );
-}
-
-function refusedStep(refused: Refused, direction: "undo" | "redo"): ApplyResult {
-  if (refused.status === APP_KEEPS_NO_HISTORY) return { ok: false, reason: "empty" };
-  if (refused.heldElsewhere)
-    trackStudioEvent("undo_refused", { reason: "held_elsewhere", direction });
-  return { ok: false, reason: "failed", message: refused.error };
 }
 
 /** Studio's undo over the server's project history: an edit claims what it wrote; Cmd+Z steps the person's. */
@@ -424,7 +412,7 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
         void refresh();
         if (!posted.ok) {
           if (posted.heldElsewhere && projectIdRef.current === projectId) setHeldElsewhere(true);
-          return refusedStep(posted);
+          return refusedStep(posted, direction);
         }
         const reply = posted.body as HistoryResult;
         if (!reply.ok) {

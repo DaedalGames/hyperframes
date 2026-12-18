@@ -165,7 +165,7 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
     const home = await historyHome();
     const ours = home !== null && basename(home) === historyId;
     const taken = holderPid !== process.pid && away?.why === "handed_over" && !closing;
-    if (ours && taken) setAway({ why: "held", pid: null, judgedAt: performance.now() });
+    if (ours && taken) setAway({ why: "held" });
     return { outcome: "not_holder", reclaims: ours && waits() };
   };
 
