@@ -104,12 +104,16 @@ it("waits for a save and the claim that names it, and lets an edit of two saves 
   expect(read()).toBe("A");
 });
 
-it("holds a save that comes while the history is being saved, and writes it after", async () => {
+it("holds a save that comes while the history is closing, and writes it after", async () => {
   const history = await ours();
+  const close = history.close.bind(history);
   let finish = () => {};
-  vi.spyOn(history, "flush").mockImplementation(() => new Promise<void>((done) => (finish = done)));
+  vi.spyOn(history, "close").mockImplementation(async () => {
+    await new Promise<void>((done) => (finish = done));
+    await close();
+  });
   const answer = release(history.projectId);
-  await vi.waitFor(() => expect(history.flush).toHaveBeenCalled());
+  await vi.waitFor(() => expect(history.close).toHaveBeenCalled());
   let wrote = false;
   const later = preview.beginWrite("write").then((ended) => {
     wrote = true;
@@ -147,11 +151,13 @@ it("keeps the history when the writes in progress do not end in time", async () 
   (await preview.beginWrite("write"))();
 });
 
-it("keeps the history when what it has seen cannot be saved", async () => {
+it("saves and closes the history in one pass", async () => {
   const history = await ours();
-  vi.spyOn(history, "flush").mockRejectedValue(new Error("disk full"));
-  expect(await release(history.projectId)).toEqual({ outcome: "busy", reason: "requests" });
-  expect(await preview.get()).toBe(history);
+  const flush = vi.spyOn(history, "flush");
+  const close = vi.spyOn(history, "close");
+  expect(await release(history.projectId)).toMatchObject({ outcome: "released" });
+  expect(flush).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledTimes(1);
 });
 
 it("does not cut another writer's turn short, and gives up with the person's held edit saved", async () => {
@@ -206,7 +212,6 @@ it("says it is still closing when the close is slow, and the same to one who ask
   const { projectId } = history;
   const close = history.close.bind(history);
   let finish = () => {};
-  vi.spyOn(history, "flush").mockResolvedValue();
   vi.spyOn(history, "close").mockImplementation(async () => {
     await new Promise<void>((done) => (finish = done));
     await close();

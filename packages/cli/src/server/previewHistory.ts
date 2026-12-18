@@ -102,23 +102,6 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
     return pid !== null;
   };
 
-  const settledOrBlocked = async (
-    history: ProjectHistory,
-    deadline: number,
-  ): Promise<ReleaseBlocker | "requests" | null> => {
-    for (;;) {
-      const blocker = history.releaseBlocker();
-      if (blocker) return blocker;
-      const flushed = history.flush().then(
-        () => true,
-        () => false,
-      );
-      if (!(await settledBy(deadline, flushed))) return "requests";
-      if (gate.quiet()) return null;
-      if (!(await gate.quietBy(deadline))) return "requests";
-    }
-  };
-
   const closeForAnother = async (history: ProjectHistory) => {
     inner.forget();
     setAway({ why: "handed_over", until: Number.POSITIVE_INFINITY, sawHolder: false });
@@ -145,11 +128,9 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
     const openGate = await gate.shutOnceQuiet(asked + DRAIN_MS);
     if (!openGate) return { outcome: "busy", reason: "requests" };
     try {
-      const unsettled = await settledOrBlocked(history, asked + DRAIN_MS);
       if (inner.peek() !== opened) return { outcome: "busy", reason: "opening" };
-      if (unsettled) return { outcome: "busy", reason: unsettled };
-      const late = history.releaseBlocker();
-      if (late) return { outcome: "busy", reason: late };
+      const blocker = history.releaseBlocker();
+      if (blocker) return { outcome: "busy", reason: blocker };
       closing = closeForAnother(history);
       const closed = await settledBy(
         asked + ANSWER_WITHIN_MS,
