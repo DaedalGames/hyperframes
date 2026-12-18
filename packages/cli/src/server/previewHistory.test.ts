@@ -131,7 +131,7 @@ it("answers busy at 5 s while saves keep coming", async () => {
   const history = await ours();
   (await preview.beginWrite("write"))();
   const answer = release(history.projectId);
-  for (let at = 0; at < 5_000; at += 250) {
+  for (let at = 0; at < 5_500; at += 250) {
     (await preview.beginWrite("write"))();
     pass(250);
     await untilAsked();

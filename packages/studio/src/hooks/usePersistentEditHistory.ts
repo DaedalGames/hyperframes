@@ -289,13 +289,18 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
 
   const latestRead = useRef(0);
 
+  const readIsStale = useCallback(
+    (read: number) => projectIdRef.current !== projectId || latestRead.current !== read,
+    [projectId],
+  );
+
   const refresh = useCallback(async () => {
     if (!projectId) return;
     const read = ++latestRead.current;
     const seen = own.changes();
     const response = await studioApiFetch(historyUrl(projectId, "/state")).catch(() => null);
     const reply: unknown = await response?.json().catch(() => null);
-    if (projectIdRef.current !== projectId || latestRead.current !== read) return;
+    if (readIsStale(read)) return;
     if (!response) return;
     if (response.status === APP_KEEPS_NO_HISTORY) {
       setHeldElsewhere(false);
@@ -312,7 +317,7 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
     const next = { entries: reply.entries, back: reply.back, forward: reply.forward };
     setView(next);
     if (reply.state === "open") own.offered(seen, next);
-  }, [projectId, own]);
+  }, [projectId, own, readIsStale]);
 
   useEffect(() => {
     setView(EMPTY);
