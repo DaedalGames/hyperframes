@@ -28,7 +28,7 @@ export interface UsePersistentEditHistoryOptions {
 interface ApplyResult {
   ok: boolean;
   /** content-mismatch: `paths` changed after the step's entry. failed: `message` says why. */
-  reason?: "empty" | "content-mismatch" | "failed";
+  reason?: "empty" | "content-mismatch" | "failed" | "held-elsewhere";
   message?: string;
   label?: string;
   paths?: string[];
@@ -49,6 +49,9 @@ interface HistoryView {
   back: NextStep | null;
   forward: NextStep | null;
 }
+
+/** What the history is, read without opening it: another app has it, it is free but not yet open, or open here. */
+type HistoryState = ({ state: "free" | "open" } & HistoryView) | { state: "held" };
 
 const APP_KEEPS_NO_HISTORY = 404;
 const EMPTY: HistoryView = { entries: [], back: null, forward: null };
@@ -136,8 +139,24 @@ const saysHeldElsewhere = (reply: unknown) =>
   "heldElsewhere" in reply &&
   reply.heldElsewhere === true;
 
+const isHistoryState = (reply: unknown): reply is HistoryState =>
+  typeof reply === "object" &&
+  reply !== null &&
+  "state" in reply &&
+  (reply.state === "held" || reply.state === "free" || reply.state === "open");
+
 function historyUrl(projectId: string, path = ""): string {
   return `/api/projects/${encodeURIComponent(projectId)}/history${path}`;
+}
+
+function refusedStep(posted: {
+  status: number;
+  error: string;
+  heldElsewhere: boolean;
+}): ApplyResult {
+  if (posted.heldElsewhere) return { ok: false, reason: "held-elsewhere", message: posted.error };
+  if (posted.status === APP_KEEPS_NO_HISTORY) return { ok: false, reason: "empty" };
+  return { ok: false, reason: "failed", message: posted.error };
 }
 
 async function cantUndo(paths: string[] | undefined): Promise<ApplyResult> {
@@ -159,19 +178,36 @@ async function post(
   url: string,
   body: object,
   headers: Record<string, string> = {},
-): Promise<{ ok: true; body: unknown } | Refused> {
+): Promise<
+  { ok: true; body: unknown } | { ok: false; status: number; error: string; heldElsewhere: boolean }
+> {
   const response = await studioApiFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body),
   }).catch(() => null);
-  if (!response) return { ok: false, status: 0, error: "Studio could not reach its server." };
+  if (!response)
+    return {
+      ok: false,
+      status: 0,
+      error: "Studio could not reach its server.",
+      heldElsewhere: false,
+    };
   const reply = (await response.json().catch(() => null)) as { error?: string } | null;
   if (response.ok && reply) return { ok: true, body: reply };
   if (response.ok)
-    return { ok: false, status: response.status, error: "The history's reply was unreadable." };
-  const error = reply?.error ?? `HTTP ${response.status}`;
-  return { ok: false, status: response.status, error, heldElsewhere: saysHeldElsewhere(reply) };
+    return {
+      ok: false,
+      status: response.status,
+      error: "The history's reply was unreadable.",
+      heldElsewhere: false,
+    };
+  return {
+    ok: false,
+    status: response.status,
+    error: reply?.error ?? `HTTP ${response.status}`,
+    heldElsewhere: saysHeldElsewhere(reply),
+  };
 }
 
 /** The entry id a claim took, or null; a failed one is logged (its write lands as an outside change; 404: none). */
@@ -253,6 +289,7 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
   const [view, setView] = useState<HistoryView>(EMPTY);
   const [loaded, setLoaded] = useState(false);
   const [heldElsewhere, setHeldElsewhere] = useState(false);
+  const [unopened, setUnopened] = useState(false);
   // A coalescing claim the server just took, until `refresh()` brings its entry into `view`.
   const heldClaimRef = useRef<{ paths: string[]; at: number } | null>(null);
   const claimsAfterTheClose = useRef<Promise<void>>(Promise.resolve());
@@ -268,19 +305,32 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
     if (!projectId) return;
     const read = ++latestRead.current;
     const seen = own.changes();
-    const response = await studioApiFetch(historyUrl(projectId)).catch(() => null);
+    const response = await studioApiFetch(historyUrl(projectId, "/state")).catch(() => null);
     const reply: unknown = await response?.json().catch(() => null);
-    const next = response?.ok ? (reply as HistoryView | null) : EMPTY;
     if (projectIdRef.current !== projectId || latestRead.current !== read) return;
-    if (response) setHeldElsewhere(!response.ok && saysHeldElsewhere(reply));
-    if (!next) return console.error("The history's reply was unreadable.");
+    if (!response) return;
+    if (response.status === APP_KEEPS_NO_HISTORY) {
+      setHeldElsewhere(false);
+      setUnopened(false);
+      setView(EMPTY);
+      own.offered(seen, EMPTY);
+      return;
+    }
+    if (!response.ok || !isHistoryState(reply))
+      return console.error("The history's reply was unreadable.");
+    setHeldElsewhere(reply.state === "held");
+    setUnopened(reply.state === "free");
+    if (reply.state === "held") return setView(EMPTY);
+    const next = { entries: reply.entries, back: reply.back, forward: reply.forward };
     setView(next);
-    own.offered(seen, next);
+    if (reply.state === "open") own.offered(seen, next);
   }, [projectId, own]);
 
   useEffect(() => {
     setView(EMPTY);
     setLoaded(false);
+    setHeldElsewhere(false);
+    setUnopened(false);
     heldClaimRef.current = null;
     own.clear();
     void refresh().finally(() => setLoaded(true));
@@ -297,13 +347,13 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
   }, [refresh]);
 
   useEffect(() => {
-    if (!heldElsewhere) return;
+    if (!heldElsewhere && !unopened) return;
     const recheck = () => {
       if (!document.hidden) void refresh();
     };
     const timer = setInterval(recheck, HELD_RECHECK_MS);
     return () => clearInterval(timer);
-  }, [heldElsewhere, refresh]);
+  }, [heldElsewhere, unopened, refresh]);
 
   useEffect(() => {
     setStudioPendingEditClaimClock(own.claimCount);
@@ -372,7 +422,10 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
         const posted = await pending;
         heldClaimRef.current = null;
         void refresh();
-        if (!posted.ok) return refusedStep(posted, direction);
+        if (!posted.ok) {
+          if (posted.heldElsewhere && projectIdRef.current === projectId) setHeldElsewhere(true);
+          return refusedStep(posted);
+        }
         const reply = posted.body as HistoryResult;
         if (!reply.ok) {
           const { files } = reply.conflict;

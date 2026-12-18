@@ -589,6 +589,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   const adapter: PreviewApiAdapter = {
     history: () => (hostAppOwnsHistory ? null : history.get()),
     beginWrite: history.beginWrite,
+    historyState: () => (hostAppOwnsHistory ? null : history.state()),
     loadSharp: () => loadSharpInBackground("image thumbnails"),
     // Explicit option wins (preview's resolved --proxy/--no-proxy + config);
     // otherwise honor the project's hyperframes.json media.autoProxy so every

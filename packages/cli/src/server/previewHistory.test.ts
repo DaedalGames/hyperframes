@@ -282,6 +282,32 @@ it("leaves the freed history alone for 15 s, then takes it back if nobody did", 
   expect((await ours()).projectId).toBe(projectId);
 });
 
+it("answers a state read without taking the history, and takes it on a read once the other app gave it back", async () => {
+  const { projectId } = await ours();
+  await release(projectId);
+  preview.tabOpened(() => {});
+  expect(await preview.state()).toEqual({ state: "held" });
+  const other = await otherApp();
+  expect(await preview.get()).toBe(HISTORY_HELD_ELSEWHERE);
+  await other.close();
+
+  expect(await preview.state()).toMatchObject({ state: "free" });
+  expect(existsSync(join(historyRoot, projectId, "owner.pid"))).toBe(false);
+  expect(await release(projectId, process.pid + 1)).toEqual({
+    outcome: "not_holder",
+    reclaims: true,
+  });
+  expect((await ours()).projectId).toBe(projectId);
+});
+
+it("keeps the history reserved for an app that has not taken it yet, whatever reads it", async () => {
+  const { projectId } = await ours();
+  await release(projectId);
+  expect(await preview.state()).toEqual({ state: "held" });
+  expect(await preview.get()).toBe(HISTORY_HELD_ELSEWHERE);
+  await otherApp();
+});
+
 it("takes the history back at once when the next holder says it has had its turn", async () => {
   const { projectId } = await ours();
   await release(projectId);

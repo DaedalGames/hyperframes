@@ -2,6 +2,7 @@ import type { CanvasResolution } from "@hyperframes/parsers";
 import type { RegistryItem } from "@hyperframes/core";
 import type { BundleOptions } from "@hyperframes/core/compiler";
 import type { HistoryHeldElsewhere } from "./history/heldElsewhere.js";
+import type { HistoryState } from "./history/heldHistory.js";
 import type { ProjectHistory } from "./history/projectHistory.js";
 
 /** Resolved info about a single project. */
@@ -132,6 +133,9 @@ export interface StudioApiAdapter {
   history?: (project: ResolvedProject) => Promise<HostHistory> | HostHistory;
 
   beginWrite?: (kind: "write" | "claim") => Promise<() => void>;
+
+  /** Optional: whether the history is held by another app, free or open, found without opening it. Else routes use `history`. */
+  historyState?: (project: ResolvedProject) => Promise<HistoryState | null> | HistoryState | null;
 
   /** Bundle a project directory into a single HTML string, forwarding `options` over the host's own. */
   bundle(

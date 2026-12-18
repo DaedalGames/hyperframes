@@ -1270,8 +1270,10 @@ project's own `node_modules` is not used otherwise.
 `--background` works with the embedded server only.
 
 One app at a time keeps a project's edit history. While another one keeps it,
-Studio still saves your edits, but its Undo and Redo are off and say why. They
-work again by themselves once that app finishes or closes.
+Studio still saves your edits, but its Undo and Redo buttons are greyed out.
+Pressing the Undo or Redo shortcut shows why, in a message that goes away once
+an undo or redo works. The buttons turn on again by themselves once that app
+finishes or closes.
 
 An app running as the same user can ask the preview for the history. The preview
 first finishes the saves in progress, then gives it up, and takes it back once

@@ -148,6 +148,8 @@ async function startPreview(cli = CLI) {
       expect(claimed.status).toBe(200);
     },
     undo: () => api("POST", "history/step", { direction: "back" }),
+    list: () => api("GET", "history"),
+    state: () => api("GET", "history/state"),
     async release(holderPid = child.pid ?? 0) {
       const home = await recordedHistoryDir(projectDir, historyRoot);
       if (!home) throw new Error("the project has no history yet");
@@ -280,6 +282,31 @@ describe.skipIf(!CLI)("a project's history handed to another app and back", () =
         expect([read(), read("other.txt")]).toEqual(["A", `run ${round}`]);
         await waitForTestCondition(() => !existsSync(file), 10_000);
       }
+    },
+    LIMIT_MS,
+  );
+
+  it(
+    "takes the history back at once when the other app gives it back with a plain history read, and a state read never takes it",
+    async () => {
+      const preview = await startPreview();
+      await preview.openTab();
+      await preview.edit("B", "Edit");
+      expect(await preview.release()).toMatchObject({ outcome: "released" });
+      const other = await otherApp();
+      expect((await preview.list()).status).toBe(404);
+      expect((await preview.state()).body).toEqual({ state: "held" });
+      await other.close();
+
+      expect((await preview.state()).body).toMatchObject({ state: "free" });
+      expect(await holder()).toBeNull();
+      const file = join(historyRoot, other.projectId, "waiting", `${preview.child.pid}.json`);
+      expect(existsSync(file)).toBe(true);
+      expect(await preview.release(process.pid)).toMatchObject({ reclaims: true });
+
+      expect((await preview.list()).status).toBe(200);
+      expect(await holder()).toBe(preview.child.pid);
+      await waitForTestCondition(() => !existsSync(file), 10_000);
     },
     LIMIT_MS,
   );
