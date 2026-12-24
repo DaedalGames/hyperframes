@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        film: [webm, big]
+        film: [big, small]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -35,7 +35,8 @@ jobs:
           for v in main:78b699d7e7 fix:40efbeaacba5896b229172b2691adf85b5e98a69 guard:6c41e4aca612b47b090d6d6c3314c06f42f6af2a; do
             git show "${v#*:}:$F" > "$F"; bun probe/iife.ts "$PWD/probe/rt-${v%%:*}.js"
           done
-          cp probe/preload-strict.ts "$F"; bun probe/iife.ts "$PWD/probe/rt-strict.js"
+          git checkout -q 78b699d7e7 -- packages/core/src && bun probe/iife.ts "$PWD/probe/rt-main.js"
+          git checkout -q 5bf7dc1b75 -- packages/core/src && bun probe/iife.ts "$PWD/probe/rt-waits.js"
           shasum -a 256 probe/rt-*.js
       - run: brew install ffmpeg && cd probe && bash films.sh
       - run: sudo safaridriver --enable
@@ -45,4 +46,4 @@ jobs:
           FILM: ${{ matrix.film }}
         run: |
           sw_vers
-          node run.mjs ../packages/player/dist/hyperframes-player.global.js main=rt-main.js guard=rt-guard.js strict=rt-strict.js
+          node run.mjs ../packages/player/dist/hyperframes-player.global.js main=rt-main.js waits=rt-waits.js
