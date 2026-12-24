@@ -122,7 +122,9 @@ for (let i = 0; i < 50; i++) {
 }
 const cases = [
   { film: "webm", cut: cutAt(0.32), name: "webm loaded to 0.32 s" },
-  { film: "webm", cut: cutAt(0.44), name: "webm loaded to 0.44 s" },
+  { film: "webm", kbps: 1500, name: "webm trickles at 1.5 Mbit/s" },
+  { film: "webm", kbps: 2500, name: "webm trickles at 2.5 Mbit/s" },
+  { film: "webm", kbps: 5000, name: "webm trickles at 5 Mbit/s" },
   { film: "big", kbps: 8000, rows: "2", name: "cuts at 8 Mbit/s" },
   { film: "big", kbps: 4500, rows: "2", name: "cuts at 4.5 Mbit/s" },
   { film: "big", kbps: 3000, rows: "2", name: "cuts at 3 Mbit/s" },
