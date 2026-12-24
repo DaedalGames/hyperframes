@@ -1,0 +1,43 @@
+name: Probe Safari long film (throwaway)
+permissions:
+  contents: read
+env:
+  HYPERFRAMES_NO_TELEMETRY: "1"
+on:
+  push:
+    branches: [probe/ossrel-safari-long]
+jobs:
+  safari:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mbits: ["6 25", "4 12"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+      - run: |
+          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+          bun run --cwd packages/core build
+          bun run --filter @hyperframes/player build
+      - name: Two runtimes from source
+        run: |
+          bun probe/iife.ts "$PWD/probe/rt-cure.js"
+          git checkout -q e3f616d91b -- packages/core/src && bun probe/iife.ts "$PWD/probe/rt-main.js"
+          shasum -a 256 probe/rt-*.js
+      - run: brew install ffmpeg && cd probe && bash films.sh && mkdir -p films && mv film-4m.mp4 films/
+      - run: sudo safaridriver --enable
+      - name: Run
+        working-directory: probe
+        env:
+          MBITS: ${{ matrix.mbits }}
+        run: sw_vers && bash all.sh
